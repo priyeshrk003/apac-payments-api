@@ -1,0 +1,2333 @@
+openapi: 3.1.0
+info:
+  title: Meridian Pay API
+  version: 2026-12-01
+  summary: APAC cross-border payments and FX quotes over local rails.
+  description: |
+    Meridian Pay is a fictional API for collecting, converting, and paying out funds
+    across Australia, Singapore, Hong Kong, India, and New Zealand.
+
+    Authenticate with OAuth 2.0 client credentials. Lock an FX quote for about 30 seconds,
+    register a beneficiary on a local rail, then create a payment from that quote.
+    Subscribe to webhooks for quote and payment lifecycle events.
+
+    All amounts are decimal strings. All timestamps are RFC 3339 UTC.
+    Send `Api-Version: 2026-12-01` on every request. Use `Idempotency-Key` on POST
+    requests that create resources.
+  contact:
+    name: Meridian Pay Developer Relations
+    url: https://priyeshrk003.github.io/apac-payments-api/
+    email: developers@meridianpay.example
+  license:
+    name: Portfolio demonstration
+    url: https://github.com/priyeshrk003/apac-payments-api
+servers:
+  - url: https://api.sandbox.meridianpay.example
+    description: Sandbox. No real funds move.
+  - url: https://api.meridianpay.example
+    description: Production.
+tags:
+  - name: Authentication
+    description: OAuth 2.0 client credentials.
+  - name: Quotes
+    description: FX quotes with a short-lived locked rate.
+  - name: Beneficiaries
+    description: Payout destinations on APAC local rails.
+  - name: Payments
+    description: Cross-border payouts created from a locked quote.
+  - name: Webhooks
+    description: Event subscriptions and test deliveries.
+  - name: Rates
+    description: Indicative FX rates. Deprecated in favour of quotes.
+security:
+  - oauth2: []
+paths:
+  /oauth/token:
+    post:
+      tags: [Authentication]
+      operationId: createAccessToken
+      summary: Issue an access token
+      description: |
+        Exchange client credentials for a bearer token. Tokens expire after 3600 seconds.
+        Request only the scopes the integration needs.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenRequest'
+            examples:
+              sandboxClient:
+                summary: Sandbox client requesting payment scopes
+                value:
+                  grant_type: client_credentials
+                  client_id: mrd_test_harbourline
+                  client_secret: mrd_secret_sandbox_only
+                  scope: quotes:write payments:read payments:write beneficiaries:write webhooks:manage
+      responses:
+        '200':
+          description: Access token issued.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              examples:
+                issued:
+                  summary: Token with payment scopes
+                  value:
+                    access_token: mrd_at_sandbox_9f3c2a1b
+                    token_type: Bearer
+                    expires_in: 3600
+                    scope: quotes:write payments:read payments:write beneficiaries:write webhooks:manage
+        '400':
+          $ref: '#/components/responses/OAuthError'
+        '401':
+          $ref: '#/components/responses/OAuthUnauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/quotes:
+    post:
+      tags: [Quotes]
+      operationId: createQuote
+      summary: Create an FX quote
+      description: |
+        Lock a rate for about 30 seconds. Provide either `source_amount` or
+        `destination_amount`. The quote starts in `active` and becomes `expired`
+        after `expires_at`, or `used` after a payment is created from it.
+        Requires scope `quotes:write`. Replay the same `Idempotency-Key` with the
+        same body to receive the original quote. A reused key with a different
+        body returns `409` `idempotency_conflict`.
+      security:
+        - oauth2: [quotes:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuoteCreate'
+            examples:
+              audToSgd:
+                summary: Convert 1,000.00 AUD to SGD
+                value:
+                  source_currency: AUD
+                  destination_currency: SGD
+                  source_amount: '1000.00'
+              sgdToInrDestination:
+                summary: Pay exactly 50,000.00 INR from an SGD balance
+                value:
+                  source_currency: SGD
+                  destination_currency: INR
+                  destination_amount: '50000.00'
+      responses:
+        '201':
+          description: Quote locked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+            Location:
+              description: URL of the new quote.
+              schema:
+                type: string
+              example: /v1/quotes/qt_01J8K3M2N4P5Q6R7S8T9ABCD
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quote'
+              examples:
+                activeAudSgd:
+                  summary: Active AUD to SGD quote
+                  value:
+                    id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                    object: quote
+                    source_currency: AUD
+                    destination_currency: SGD
+                    source_amount: '1000.00'
+                    destination_amount: '872.45'
+                    rate: '0.872450'
+                    fee:
+                      amount: '4.50'
+                      currency: AUD
+                    status: active
+                    expires_at: '2026-12-29T07:20:30Z'
+                    created_at: '2026-12-29T07:20:00Z'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/quotes/{id}:
+    get:
+      tags: [Quotes]
+      operationId: getQuote
+      summary: Retrieve a quote
+      description: |
+        Returns the quote, including whether the lock is still `active`.
+        Requires scope `quotes:write`.
+      security:
+        - oauth2: [quotes:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/QuoteId'
+      responses:
+        '200':
+          description: Quote found.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quote'
+              examples:
+                expired:
+                  summary: Quote whose 30-second lock has elapsed
+                  value:
+                    id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                    object: quote
+                    source_currency: AUD
+                    destination_currency: SGD
+                    source_amount: '1000.00'
+                    destination_amount: '872.45'
+                    rate: '0.872450'
+                    fee:
+                      amount: '4.50'
+                      currency: AUD
+                    status: expired
+                    expires_at: '2026-12-29T07:20:30Z'
+                    created_at: '2026-12-29T07:20:00Z'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/beneficiaries:
+    post:
+      tags: [Beneficiaries]
+      operationId: createBeneficiary
+      summary: Create a beneficiary
+      description: |
+        Register a payout destination. `account` is a discriminated union keyed
+        by `rail`. Requires scope `beneficiaries:write`.
+      security:
+        - oauth2: [beneficiaries:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BeneficiaryCreate'
+            examples:
+              auNpp:
+                summary: Australian NPP account
+                value:
+                  name: Harbourline Trading Pty Ltd
+                  country: AU
+                  email: treasury@harbourline.example
+                  account:
+                    rail: au_npp
+                    bsb: '062-000'
+                    account_number: '12345678'
+                    account_name: Harbourline Trading Pty Ltd
+              auPayId:
+                summary: Australian PayID email
+                value:
+                  name: Harbourline Trading Pty Ltd
+                  country: AU
+                  account:
+                    rail: au_payid
+                    payid_type: email
+                    payid: treasury@harbourline.example
+              sgPayNow:
+                summary: Singapore PayNow UEN
+                value:
+                  name: Lotus Circuit Pte Ltd
+                  country: SG
+                  account:
+                    rail: sg_paynow
+                    proxy_type: uen
+                    proxy_value: 201912345A
+              hkFps:
+                summary: Hong Kong FPS ID
+                value:
+                  name: Victoria Quay Limited
+                  country: HK
+                  account:
+                    rail: hk_fps
+                    proxy_type: fps_id
+                    proxy_value: '1234567'
+              inUpiVpa:
+                summary: India UPI VPA
+                value:
+                  name: Deccan Ledger Private Limited
+                  country: IN
+                  account:
+                    rail: in_upi
+                    addressing: vpa
+                    vpa: payouts@northstarupi
+              nzBecs:
+                summary: New Zealand BECS account
+                value:
+                  name: Kauri Freight Limited
+                  country: NZ
+                  account:
+                    rail: nz_becs
+                    account_number: 12-3456-0123456-00
+                    account_name: Kauri Freight Limited
+      responses:
+        '201':
+          description: Beneficiary created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Beneficiary'
+              examples:
+                createdNpp:
+                  summary: NPP beneficiary
+                  value:
+                    id: ben_01J8K4AA11BB22CC33DD44EE
+                    object: beneficiary
+                    name: Harbourline Trading Pty Ltd
+                    country: AU
+                    email: treasury@harbourline.example
+                    account:
+                      rail: au_npp
+                      bsb: '062-000'
+                      account_number: '12345678'
+                      account_name: Harbourline Trading Pty Ltd
+                    created_at: '2026-12-29T07:21:00Z'
+                    updated_at: '2026-12-29T07:21:00Z'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      tags: [Beneficiaries]
+      operationId: listBeneficiaries
+      summary: List beneficiaries
+      description: Cursor-paginated list. Requires scope `beneficiaries:write`.
+      security:
+        - oauth2: [beneficiaries:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/StartingAfter'
+        - name: country
+          in: query
+          description: Filter by ISO 3166-1 alpha-2 country.
+          schema:
+            $ref: '#/components/schemas/CountryCode'
+          example: AU
+        - name: rail
+          in: query
+          description: Filter by payout rail.
+          schema:
+            $ref: '#/components/schemas/Rail'
+          example: au_npp
+      responses:
+        '200':
+          description: Page of beneficiaries.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BeneficiaryList'
+              examples:
+                firstPage:
+                  summary: First page with a further cursor
+                  value:
+                    object: list
+                    data:
+                      - id: ben_01J8K4AA11BB22CC33DD44EE
+                        object: beneficiary
+                        name: Harbourline Trading Pty Ltd
+                        country: AU
+                        email: treasury@harbourline.example
+                        account:
+                          rail: au_npp
+                          bsb: '062-000'
+                          account_number: '12345678'
+                          account_name: Harbourline Trading Pty Ltd
+                        created_at: '2026-12-29T07:21:00Z'
+                        updated_at: '2026-12-29T07:21:00Z'
+                    has_more: true
+                    next_cursor: ben_01J8K4AA11BB22CC33DD44EE
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/beneficiaries/{id}:
+    get:
+      tags: [Beneficiaries]
+      operationId: getBeneficiary
+      summary: Retrieve a beneficiary
+      security:
+        - oauth2: [beneficiaries:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/BeneficiaryId'
+      responses:
+        '200':
+          description: Beneficiary found.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Beneficiary'
+              examples:
+                payNowMobile:
+                  summary: PayNow mobile beneficiary
+                  value:
+                    id: ben_01J8K4BB22CC33DD44EE55FF
+                    object: beneficiary
+                    name: Lotus Circuit Pte Ltd
+                    country: SG
+                    account:
+                      rail: sg_paynow
+                      proxy_type: mobile
+                      proxy_value: '+6591234567'
+                    created_at: '2026-12-29T07:22:00Z'
+                    updated_at: '2026-12-29T07:22:00Z'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      tags: [Beneficiaries]
+      operationId: updateBeneficiary
+      summary: Update a beneficiary
+      description: Update name, email, or account details. Requires scope `beneficiaries:write`.
+      security:
+        - oauth2: [beneficiaries:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/BeneficiaryId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BeneficiaryUpdate'
+            examples:
+              rename:
+                summary: Update the display name
+                value:
+                  name: Harbourline Trading Australia Pty Ltd
+      responses:
+        '200':
+          description: Beneficiary updated.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Beneficiary'
+              examples:
+                renamed:
+                  summary: Beneficiary after rename
+                  value:
+                    id: ben_01J8K4AA11BB22CC33DD44EE
+                    object: beneficiary
+                    name: Harbourline Trading Australia Pty Ltd
+                    country: AU
+                    email: treasury@harbourline.example
+                    account:
+                      rail: au_npp
+                      bsb: '062-000'
+                      account_number: '12345678'
+                      account_name: Harbourline Trading Pty Ltd
+                    created_at: '2026-12-29T07:21:00Z'
+                    updated_at: '2026-12-29T08:00:00Z'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Beneficiaries]
+      operationId: deleteBeneficiary
+      summary: Delete a beneficiary
+      description: |
+        Deletes a beneficiary that has no in-flight payments.
+        Requires scope `beneficiaries:write`.
+      security:
+        - oauth2: [beneficiaries:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/BeneficiaryId'
+      responses:
+        '204':
+          description: Beneficiary deleted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/payments:
+    post:
+      tags: [Payments]
+      operationId: createPayment
+      summary: Create a payment
+      description: |
+        Create a payout from an `active` quote to a beneficiary. The quote
+        destination currency must match the beneficiary country corridor.
+        Lifecycle: `created` → `pending_compliance` → `processing` →
+        `completed`, `failed`, `cancelled`, or `returned`.
+        Requires scope `payments:write`.
+      security:
+        - oauth2: [payments:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentCreate'
+            examples:
+              fromQuote:
+                summary: Pay a beneficiary from a locked quote
+                value:
+                  quote_id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                  beneficiary_id: ben_01J8K4AA11BB22CC33DD44EE
+                  reference: INV-2048 harbour payout
+      responses:
+        '201':
+          description: Payment accepted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              examples:
+                created:
+                  summary: Payment in created status
+                  value:
+                    id: pay_01J8K5CC33DD44EE55FF66GG
+                    object: payment
+                    quote_id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                    beneficiary_id: ben_01J8K4AA11BB22CC33DD44EE
+                    status: created
+                    source_currency: AUD
+                    destination_currency: SGD
+                    source_amount: '1000.00'
+                    destination_amount: '872.45'
+                    fee:
+                      amount: '4.50'
+                      currency: AUD
+                    reference: INV-2048 harbour payout
+                    failure_code: null
+                    created_at: '2026-12-29T07:20:12Z'
+                    updated_at: '2026-12-29T07:20:12Z'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      tags: [Payments]
+      operationId: listPayments
+      summary: List payments
+      description: Cursor-paginated list with optional filters. Requires scope `payments:read`.
+      security:
+        - oauth2: [payments:read]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/StartingAfter'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+          example: processing
+        - name: beneficiary_id
+          in: query
+          schema:
+            type: string
+          example: ben_01J8K4AA11BB22CC33DD44EE
+        - name: destination_currency
+          in: query
+          schema:
+            $ref: '#/components/schemas/Currency'
+          example: SGD
+        - name: created_after
+          in: query
+          description: Inclusive RFC 3339 lower bound.
+          schema:
+            type: string
+            format: date-time
+          example: '2026-12-01T00:00:00Z'
+        - name: created_before
+          in: query
+          description: Exclusive RFC 3339 upper bound.
+          schema:
+            type: string
+            format: date-time
+          example: '2026-12-30T00:00:00Z'
+      responses:
+        '200':
+          description: Page of payments.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentList'
+              examples:
+                processingPage:
+                  summary: Payments currently processing
+                  value:
+                    object: list
+                    data:
+                      - id: pay_01J8K5CC33DD44EE55FF66GG
+                        object: payment
+                        quote_id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                        beneficiary_id: ben_01J8K4AA11BB22CC33DD44EE
+                        status: processing
+                        source_currency: AUD
+                        destination_currency: SGD
+                        source_amount: '1000.00'
+                        destination_amount: '872.45'
+                        fee:
+                          amount: '4.50'
+                          currency: AUD
+                        reference: INV-2048 harbour payout
+                        failure_code: null
+                        created_at: '2026-12-29T07:20:12Z'
+                        updated_at: '2026-12-29T07:20:18Z'
+                    has_more: false
+                    next_cursor: null
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/payments/{id}:
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: Retrieve a payment
+      security:
+        - oauth2: [payments:read]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Payment found.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              examples:
+                completed:
+                  summary: Completed payment
+                  value:
+                    id: pay_01J8K5CC33DD44EE55FF66GG
+                    object: payment
+                    quote_id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                    beneficiary_id: ben_01J8K4AA11BB22CC33DD44EE
+                    status: completed
+                    source_currency: AUD
+                    destination_currency: SGD
+                    source_amount: '1000.00'
+                    destination_amount: '872.45'
+                    fee:
+                      amount: '4.50'
+                      currency: AUD
+                    reference: INV-2048 harbour payout
+                    failure_code: null
+                    created_at: '2026-12-29T07:20:12Z'
+                    updated_at: '2026-12-29T07:20:24Z'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/payments/{id}/cancel:
+    post:
+      tags: [Payments]
+      operationId: cancelPayment
+      summary: Cancel a payment
+      description: |
+        Cancel a payment that is still `created` or `pending_compliance`.
+        Payments already `processing` cannot be cancelled.
+        Requires scope `payments:write`.
+      security:
+        - oauth2: [payments:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/PaymentId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentCancel'
+            examples:
+              reason:
+                summary: Optional cancellation reason
+                value:
+                  reason: Invoice withdrawn by finance ops
+      responses:
+        '200':
+          description: Payment cancelled.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              examples:
+                cancelled:
+                  summary: Cancelled payment
+                  value:
+                    id: pay_01J8K5CC33DD44EE55FF66GG
+                    object: payment
+                    quote_id: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+                    beneficiary_id: ben_01J8K4AA11BB22CC33DD44EE
+                    status: cancelled
+                    source_currency: AUD
+                    destination_currency: SGD
+                    source_amount: '1000.00'
+                    destination_amount: '872.45'
+                    fee:
+                      amount: '4.50'
+                      currency: AUD
+                    reference: INV-2048 harbour payout
+                    failure_code: null
+                    created_at: '2026-12-29T07:20:12Z'
+                    updated_at: '2026-12-29T07:20:15Z'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/webhooks:
+    post:
+      tags: [Webhooks]
+      operationId: createWebhook
+      summary: Create a webhook subscription
+      description: |
+        Register an HTTPS endpoint. The response includes a signing secret
+        shown once. Requires scope `webhooks:manage`.
+      security:
+        - oauth2: [webhooks:manage]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookCreate'
+            examples:
+              paymentEvents:
+                summary: Subscribe to payment lifecycle events
+                value:
+                  url: https://hooks.harbourline.example/meridian
+                  description: Harbourline treasury listener
+                  events:
+                    - payment.created
+                    - payment.pending_compliance
+                    - payment.processing
+                    - payment.completed
+                    - payment.failed
+                    - payment.cancelled
+                    - payment.returned
+      responses:
+        '201':
+          description: Subscription created. Store `secret` immediately.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookCreated'
+              examples:
+                created:
+                  summary: New subscription with one-time secret
+                  value:
+                    id: wh_01J8K6DD44EE55FF66GG77HH
+                    object: webhook
+                    url: https://hooks.harbourline.example/meridian
+                    description: Harbourline treasury listener
+                    events:
+                      - payment.created
+                      - payment.completed
+                      - payment.returned
+                    status: enabled
+                    secret: whsec_sandbox_7c1e9a2b4d6f
+                    created_at: '2026-12-29T07:23:00Z'
+                    updated_at: '2026-12-29T07:23:00Z'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      tags: [Webhooks]
+      operationId: listWebhooks
+      summary: List webhook subscriptions
+      security:
+        - oauth2: [webhooks:manage]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/StartingAfter'
+      responses:
+        '200':
+          description: Page of subscriptions. Secrets are omitted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookList'
+              examples:
+                page:
+                  summary: One enabled subscription
+                  value:
+                    object: list
+                    data:
+                      - id: wh_01J8K6DD44EE55FF66GG77HH
+                        object: webhook
+                        url: https://hooks.harbourline.example/meridian
+                        description: Harbourline treasury listener
+                        events:
+                          - payment.completed
+                          - payment.returned
+                        status: enabled
+                        created_at: '2026-12-29T07:23:00Z'
+                        updated_at: '2026-12-29T07:23:00Z'
+                    has_more: false
+                    next_cursor: null
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/webhooks/{id}:
+    get:
+      tags: [Webhooks]
+      operationId: getWebhook
+      summary: Retrieve a webhook subscription
+      security:
+        - oauth2: [webhooks:manage]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '200':
+          description: Subscription found. Secret is omitted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+              examples:
+                enabled:
+                  summary: Enabled subscription
+                  value:
+                    id: wh_01J8K6DD44EE55FF66GG77HH
+                    object: webhook
+                    url: https://hooks.harbourline.example/meridian
+                    description: Harbourline treasury listener
+                    events:
+                      - payment.completed
+                    status: enabled
+                    created_at: '2026-12-29T07:23:00Z'
+                    updated_at: '2026-12-29T07:23:00Z'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      tags: [Webhooks]
+      operationId: updateWebhook
+      summary: Update a webhook subscription
+      security:
+        - oauth2: [webhooks:manage]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/WebhookId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookUpdate'
+            examples:
+              disable:
+                summary: Pause deliveries
+                value:
+                  status: disabled
+      responses:
+        '200':
+          description: Subscription updated.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+              examples:
+                disabled:
+                  summary: Paused subscription
+                  value:
+                    id: wh_01J8K6DD44EE55FF66GG77HH
+                    object: webhook
+                    url: https://hooks.harbourline.example/meridian
+                    description: Harbourline treasury listener
+                    events:
+                      - payment.completed
+                    status: disabled
+                    created_at: '2026-12-29T07:23:00Z'
+                    updated_at: '2026-12-29T09:00:00Z'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Webhooks]
+      operationId: deleteWebhook
+      summary: Delete a webhook subscription
+      security:
+        - oauth2: [webhooks:manage]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '204':
+          description: Subscription deleted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/webhooks/{id}/test:
+    post:
+      tags: [Webhooks]
+      operationId: testWebhook
+      summary: Send a test webhook event
+      description: |
+        Deliver a `webhook.test` event to the subscription URL so integrators
+        can verify signature checks. Requires scope `webhooks:manage`.
+      security:
+        - oauth2: [webhooks:manage]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/WebhookId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                event_type:
+                  type: string
+                  enum: [webhook.test]
+            examples:
+              ping:
+                summary: Default test event
+                value:
+                  event_type: webhook.test
+      responses:
+        '202':
+          description: Test delivery accepted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookTestResult'
+              examples:
+                accepted:
+                  summary: Test event queued
+                  value:
+                    object: webhook_test
+                    webhook_id: wh_01J8K6DD44EE55FF66GG77HH
+                    event_id: evt_01J8K7EE55FF66GG77HH88II
+                    status: queued
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/rates:
+    get:
+      tags: [Rates]
+      operationId: listIndicativeRates
+      summary: List indicative FX rates
+      deprecated: true
+      description: |
+        Deprecated. Use `POST /v1/quotes` for a locked, payable rate.
+        Responses include `Deprecation` and `Sunset` headers.
+        Sunset date: 1 June 2027.
+      security:
+        - oauth2: [quotes:write]
+      parameters:
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/XRequestId'
+        - name: source_currency
+          in: query
+          schema:
+            $ref: '#/components/schemas/Currency'
+          example: AUD
+        - name: destination_currency
+          in: query
+          schema:
+            $ref: '#/components/schemas/Currency'
+          example: SGD
+      responses:
+        '200':
+          description: Indicative rates. Not executable.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Api-Version:
+              $ref: '#/components/headers/ApiVersion'
+            Deprecation:
+              $ref: '#/components/headers/Deprecation'
+            Sunset:
+              $ref: '#/components/headers/Sunset'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndicativeRateList'
+              examples:
+                audSgd:
+                  summary: Indicative AUD to SGD mid-market rate
+                  value:
+                    object: list
+                    data:
+                      - source_currency: AUD
+                        destination_currency: SGD
+                        rate: '0.871900'
+                        as_of: '2026-12-29T07:19:00Z'
+                    has_more: false
+                    next_cursor: null
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      description: OAuth 2.0 client credentials. Request a token from `POST /oauth/token`.
+      flows:
+        clientCredentials:
+          tokenUrl: https://api.sandbox.meridianpay.example/oauth/token
+          scopes:
+            quotes:write: Create and read FX quotes.
+            payments:read: Read payments.
+            payments:write: Create and cancel payments.
+            beneficiaries:write: Create, read, update, and delete beneficiaries.
+            webhooks:manage: Manage webhook subscriptions and send test events.
+
+  parameters:
+    ApiVersion:
+      name: Api-Version
+      in: header
+      required: false
+      description: Date-based API version. Current version is `2026-12-01`.
+      schema:
+        type: string
+        enum: ['2026-12-01']
+      example: '2026-12-01'
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Optional client-supplied request identifier. Echoed on the response.
+      schema:
+        type: string
+        maxLength: 128
+      example: req_client_7f3a
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Unique key for this POST. Keys are stored for 24 hours. Replaying the
+        same key with the same body returns the original response. Replaying
+        the same key with a different body returns `409 idempotency_conflict`.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 255
+      example: 8f2c1a90-4b77-4d2e-9c11-0a1b2c3d4e5f
+    Limit:
+      name: limit
+      in: query
+      description: Page size. Default 20, maximum 100.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      example: 20
+    StartingAfter:
+      name: starting_after
+      in: query
+      description: Cursor. Return objects created after this identifier.
+      schema:
+        type: string
+      example: ben_01J8K4AA11BB22CC33DD44EE
+    QuoteId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^qt_[0-9A-HJKMNP-TV-Z]{24}$'
+      example: qt_01J8K3M2N4P5Q6R7S8T9ABCD
+    BeneficiaryId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^ben_[0-9A-HJKMNP-TV-Z]{24}$'
+      example: ben_01J8K4AA11BB22CC33DD44EE
+    PaymentId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^pay_[0-9A-HJKMNP-TV-Z]{24}$'
+      example: pay_01J8K5CC33DD44EE55FF66GG
+    WebhookId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^wh_[0-9A-HJKMNP-TV-Z]{24}$'
+      example: wh_01J8K6DD44EE55FF66GG77HH
+
+  headers:
+    XRequestId:
+      description: Request identifier for support and tracing.
+      schema:
+        type: string
+      example: req_01J8K8FF66GG77HH88II99JJ
+    ApiVersion:
+      description: API version that served the response.
+      schema:
+        type: string
+      example: '2026-12-01'
+    RateLimitLimit:
+      description: Request quota for the current window.
+      schema:
+        type: integer
+      example: 100
+    RateLimitRemaining:
+      description: Remaining requests in the current window.
+      schema:
+        type: integer
+      example: 97
+    RateLimitReset:
+      description: Unix timestamp when the window resets.
+      schema:
+        type: integer
+      example: 1798530000
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+      example: 12
+    Deprecation:
+      description: Deprecation date of this operation, RFC 9745.
+      schema:
+        type: string
+      example: '@1798761600'
+    Sunset:
+      description: HTTP date after which the operation is removed.
+      schema:
+        type: string
+      example: Tue, 01 Jun 2027 00:00:00 GMT
+
+  responses:
+    OAuthError:
+      description: Token request was malformed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OAuthError'
+          examples:
+            unsupportedGrant:
+              summary: grant_type is not client_credentials
+              value:
+                error: unsupported_grant_type
+                error_description: Only client_credentials is supported.
+    OAuthUnauthorized:
+      description: Client authentication failed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OAuthError'
+          examples:
+            badSecret:
+              summary: Unknown client or secret
+              value:
+                error: invalid_client
+                error_description: Client authentication failed.
+    Problem400:
+      description: Request could not be parsed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            malformed:
+              summary: Body is not valid JSON
+              value:
+                type: https://meridianpay.example/problems/invalid-request
+                title: Invalid request
+                status: 400
+                detail: Request body must be valid JSON.
+                code: invalid_request
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+    Problem401:
+      description: Missing or invalid bearer token.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            missingToken:
+              summary: Authorization header omitted
+              value:
+                type: https://meridianpay.example/problems/unauthorized
+                title: Unauthorized
+                status: 401
+                detail: Provide a bearer access token.
+                code: unauthorized
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+    Problem403:
+      description: Token is missing a required scope.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            missingScope:
+              summary: payments:write not granted
+              value:
+                type: https://meridianpay.example/problems/insufficient-scope
+                title: Insufficient scope
+                status: 403
+                detail: This operation requires the payments:write scope.
+                code: insufficient_scope
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+    Problem404:
+      description: Resource not found.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            missing:
+              summary: Unknown identifier
+              value:
+                type: https://meridianpay.example/problems/not-found
+                title: Not found
+                status: 404
+                detail: No payment exists with id pay_01J8K5CC33DD44EE55FF66GG.
+                code: not_found
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+    Problem409:
+      description: Conflict, including idempotency mismatch or expired quote.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            quoteExpired:
+              summary: Quote lock elapsed
+              value:
+                type: https://meridianpay.example/problems/quote-expired
+                title: Quote expired
+                status: 409
+                detail: Quote qt_01J8K3M2N4P5Q6R7S8T9ABCD expired at 2026-12-29T07:20:30Z.
+                code: quote_expired
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+            idempotencyConflict:
+              summary: Same Idempotency-Key, different body
+              value:
+                type: https://meridianpay.example/problems/idempotency-conflict
+                title: Idempotency conflict
+                status: 409
+                detail: Idempotency-Key 8f2c1a90-4b77-4d2e-9c11-0a1b2c3d4e5f was already used with a different request body.
+                code: idempotency_conflict
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+    Problem422:
+      description: Request failed validation.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            badBsb:
+              summary: BSB failed regex validation
+              value:
+                type: https://meridianpay.example/problems/validation-error
+                title: Validation error
+                status: 422
+                detail: One or more fields failed validation.
+                code: validation_error
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors:
+                  - field: account.bsb
+                    message: BSB must be six digits, optionally written as XXX-XXX.
+                    code: invalid_format
+    RateLimited:
+      description: Rate limit exceeded.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Api-Version:
+          $ref: '#/components/headers/ApiVersion'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            limited:
+              summary: Too many requests
+              value:
+                type: https://meridianpay.example/problems/rate-limited
+                title: Rate limited
+                status: 429
+                detail: Sandbox quota is 100 requests per minute. Retry after 12 seconds.
+                code: rate_limited
+                request_id: req_01J8K8FF66GG77HH88II99JJ
+                errors: []
+
+  schemas:
+    TokenRequest:
+      type: object
+      additionalProperties: false
+      required: [grant_type, client_id, client_secret]
+      properties:
+        grant_type:
+          type: string
+          enum: [client_credentials]
+        client_id:
+          type: string
+          example: mrd_test_harbourline
+        client_secret:
+          type: string
+          example: mrd_secret_sandbox_only
+        scope:
+          type: string
+          description: Space-separated scopes.
+          example: quotes:write payments:write
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, scope]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          example: 3600
+        scope:
+          type: string
+    OAuthError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: invalid_client
+        error_description:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status, detail, code, request_id, errors]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+        request_id:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProblemFieldError'
+    ProblemFieldError:
+      type: object
+      required: [field, message, code]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        code:
+          type: string
+    Currency:
+      type: string
+      enum: [AUD, SGD, HKD, INR, NZD, USD]
+    CountryCode:
+      type: string
+      enum: [AU, SG, HK, IN, NZ]
+    Rail:
+      type: string
+      enum: [au_npp, au_payid, sg_paynow, hk_fps, in_upi, nz_becs]
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    DecimalAmount:
+      type: string
+      pattern: '^\d+(\.\d{1,2})?$'
+      example: '1000.00'
+    QuoteStatus:
+      type: string
+      enum: [active, expired, used]
+    QuoteCreate:
+      type: object
+      additionalProperties: false
+      required: [source_currency, destination_currency]
+      properties:
+        source_currency:
+          $ref: '#/components/schemas/Currency'
+        destination_currency:
+          $ref: '#/components/schemas/Currency'
+        source_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        destination_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+      oneOf:
+        - required: [source_amount]
+        - required: [destination_amount]
+    Quote:
+      type: object
+      required:
+        - id
+        - object
+        - source_currency
+        - destination_currency
+        - source_amount
+        - destination_amount
+        - rate
+        - fee
+        - status
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          enum: [quote]
+        source_currency:
+          $ref: '#/components/schemas/Currency'
+        destination_currency:
+          $ref: '#/components/schemas/Currency'
+        source_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        destination_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        rate:
+          type: string
+          pattern: '^\d+\.\d{4,8}$'
+          example: '0.872450'
+        fee:
+          $ref: '#/components/schemas/Money'
+        status:
+          $ref: '#/components/schemas/QuoteStatus'
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    AuNppAccount:
+      type: object
+      additionalProperties: false
+      required: [rail, bsb, account_number, account_name]
+      properties:
+        rail:
+          type: string
+          enum: [au_npp]
+        bsb:
+          type: string
+          description: Six-digit BSB, optionally hyphenated.
+          pattern: '^\d{3}-?\d{3}$'
+          examples: ['062-000', '062000']
+        account_number:
+          type: string
+          pattern: '^\d{6,10}$'
+          example: '12345678'
+        account_name:
+          type: string
+          minLength: 1
+          maxLength: 140
+          example: Harbourline Trading Pty Ltd
+    AuPayIdAccount:
+      type: object
+      additionalProperties: false
+      required: [rail, payid_type, payid]
+      properties:
+        rail:
+          type: string
+          enum: [au_payid]
+        payid_type:
+          type: string
+          enum: [email, phone, abn, organisation_id]
+        payid:
+          type: string
+          description: |
+            PayID value. Email, Australian mobile (`+614xxxxxxxx` or `04xxxxxxxx`),
+            11-digit ABN, or organisation identifier.
+          example: treasury@harbourline.example
+      allOf:
+        - if:
+            properties:
+              payid_type:
+                const: email
+          then:
+            properties:
+              payid:
+                pattern: '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+        - if:
+            properties:
+              payid_type:
+                const: phone
+          then:
+            properties:
+              payid:
+                pattern: '^(\+61|0)4\d{8}$'
+        - if:
+            properties:
+              payid_type:
+                const: abn
+          then:
+            properties:
+              payid:
+                pattern: '^\d{11}$'
+        - if:
+            properties:
+              payid_type:
+                const: organisation_id
+          then:
+            properties:
+              payid:
+                pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,255}$'
+    SgPayNowAccount:
+      type: object
+      additionalProperties: false
+      required: [rail, proxy_type, proxy_value]
+      properties:
+        rail:
+          type: string
+          enum: [sg_paynow]
+        proxy_type:
+          type: string
+          enum: [uen, mobile]
+        proxy_value:
+          type: string
+          example: 201912345A
+      allOf:
+        - if:
+            properties:
+              proxy_type:
+                const: uen
+          then:
+            properties:
+              proxy_value:
+                pattern: '^(\d{8,9}[A-Z]|[TSR]\d{2}[A-Z0-9]{2}\d{4}[A-Z])$'
+        - if:
+            properties:
+              proxy_type:
+                const: mobile
+          then:
+            properties:
+              proxy_value:
+                pattern: '^\+65[89]\d{7}$'
+    HkFpsAccount:
+      type: object
+      additionalProperties: false
+      required: [rail, proxy_type, proxy_value]
+      properties:
+        rail:
+          type: string
+          enum: [hk_fps]
+        proxy_type:
+          type: string
+          enum: [fps_id, mobile, email]
+        proxy_value:
+          type: string
+          example: '1234567'
+      allOf:
+        - if:
+            properties:
+              proxy_type:
+                const: fps_id
+          then:
+            properties:
+              proxy_value:
+                pattern: '^\d{7,9}$'
+        - if:
+            properties:
+              proxy_type:
+                const: mobile
+          then:
+            properties:
+              proxy_value:
+                pattern: '^\+852[4-9]\d{7}$'
+        - if:
+            properties:
+              proxy_type:
+                const: email
+          then:
+            properties:
+              proxy_value:
+                pattern: '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+    InUpiAccount:
+      type: object
+      additionalProperties: false
+      required: [rail, addressing]
+      properties:
+        rail:
+          type: string
+          enum: [in_upi]
+        addressing:
+          type: string
+          enum: [vpa, account]
+        vpa:
+          type: string
+          description: Virtual Payment Address in `name@bank` form.
+          pattern: '^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$'
+          example: payouts@northstarupi
+        ifsc:
+          type: string
+          pattern: '^[A-Z]{4}0[A-Z0-9]{6}$'
+          example: NSTR0001234
+        account_number:
+          type: string
+          pattern: '^\d{9,18}$'
+          example: '123456789012'
+        account_name:
+          type: string
+          example: Deccan Ledger Private Limited
+      allOf:
+        - if:
+            properties:
+              addressing:
+                const: vpa
+          then:
+            required: [vpa]
+        - if:
+            properties:
+              addressing:
+                const: account
+          then:
+            required: [ifsc, account_number, account_name]
+    NzBecsAccount:
+      type: object
+      additionalProperties: false
+      required: [rail, account_number, account_name]
+      properties:
+        rail:
+          type: string
+          enum: [nz_becs]
+        account_number:
+          type: string
+          description: New Zealand account in `BB-bbbb-AAAAAAA-SS` form.
+          pattern: '^\d{2}-\d{4}-\d{7}-\d{2,3}$'
+          example: 12-3456-0123456-00
+        account_name:
+          type: string
+          example: Kauri Freight Limited
+    BeneficiaryAccount:
+      oneOf:
+        - $ref: '#/components/schemas/AuNppAccount'
+        - $ref: '#/components/schemas/AuPayIdAccount'
+        - $ref: '#/components/schemas/SgPayNowAccount'
+        - $ref: '#/components/schemas/HkFpsAccount'
+        - $ref: '#/components/schemas/InUpiAccount'
+        - $ref: '#/components/schemas/NzBecsAccount'
+      discriminator:
+        propertyName: rail
+        mapping:
+          au_npp: '#/components/schemas/AuNppAccount'
+          au_payid: '#/components/schemas/AuPayIdAccount'
+          sg_paynow: '#/components/schemas/SgPayNowAccount'
+          hk_fps: '#/components/schemas/HkFpsAccount'
+          in_upi: '#/components/schemas/InUpiAccount'
+          nz_becs: '#/components/schemas/NzBecsAccount'
+    BeneficiaryCreate:
+      type: object
+      additionalProperties: false
+      required: [name, country, account]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 140
+        country:
+          $ref: '#/components/schemas/CountryCode'
+        email:
+          type: string
+          format: email
+        account:
+          $ref: '#/components/schemas/BeneficiaryAccount'
+    BeneficiaryUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 140
+        email:
+          type: string
+          format: email
+        account:
+          $ref: '#/components/schemas/BeneficiaryAccount'
+    Beneficiary:
+      type: object
+      required: [id, object, name, country, account, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          enum: [beneficiary]
+        name:
+          type: string
+        country:
+          $ref: '#/components/schemas/CountryCode'
+        email:
+          type: string
+          format: email
+        account:
+          $ref: '#/components/schemas/BeneficiaryAccount'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    BeneficiaryList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Beneficiary'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+    PaymentStatus:
+      type: string
+      enum:
+        - created
+        - pending_compliance
+        - processing
+        - completed
+        - failed
+        - cancelled
+        - returned
+    PaymentCreate:
+      type: object
+      additionalProperties: false
+      required: [quote_id, beneficiary_id]
+      properties:
+        quote_id:
+          type: string
+        beneficiary_id:
+          type: string
+        reference:
+          type: string
+          maxLength: 140
+    PaymentCancel:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 280
+    Payment:
+      type: object
+      required:
+        - id
+        - object
+        - quote_id
+        - beneficiary_id
+        - status
+        - source_currency
+        - destination_currency
+        - source_amount
+        - destination_amount
+        - fee
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          enum: [payment]
+        quote_id:
+          type: string
+        beneficiary_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        source_currency:
+          $ref: '#/components/schemas/Currency'
+        destination_currency:
+          $ref: '#/components/schemas/Currency'
+        source_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        destination_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        fee:
+          $ref: '#/components/schemas/Money'
+        reference:
+          type: [string, 'null']
+        failure_code:
+          type: [string, 'null']
+          examples: [compliance_hold, rail_returned, null]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PaymentList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+    WebhookEventType:
+      type: string
+      enum:
+        - quote.expired
+        - payment.created
+        - payment.pending_compliance
+        - payment.processing
+        - payment.completed
+        - payment.failed
+        - payment.cancelled
+        - payment.returned
+        - beneficiary.created
+        - beneficiary.updated
+        - beneficiary.deleted
+        - webhook.test
+    WebhookCreate:
+      type: object
+      additionalProperties: false
+      required: [url, events]
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        description:
+          type: string
+          maxLength: 140
+        events:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/WebhookEventType'
+    WebhookUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+        description:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookEventType'
+        status:
+          type: string
+          enum: [enabled, disabled]
+    Webhook:
+      type: object
+      required: [id, object, url, events, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          enum: [webhook]
+        url:
+          type: string
+        description:
+          type: [string, 'null']
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookEventType'
+        status:
+          type: string
+          enum: [enabled, disabled]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WebhookCreated:
+      allOf:
+        - $ref: '#/components/schemas/Webhook'
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              type: string
+              description: HMAC signing secret. Returned only at creation.
+    WebhookList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Webhook'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+    WebhookTestResult:
+      type: object
+      required: [object, webhook_id, event_id, status]
+      properties:
+        object:
+          type: string
+          enum: [webhook_test]
+        webhook_id:
+          type: string
+        event_id:
+          type: string
+        status:
+          type: string
+          enum: [queued]
+    IndicativeRateList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            type: object
+            required: [source_currency, destination_currency, rate, as_of]
+            properties:
+              source_currency:
+                $ref: '#/components/schemas/Currency'
+              destination_currency:
+                $ref: '#/components/schemas/Currency'
+              rate:
+                type: string
+              as_of:
+                type: string
+                format: date-time
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']

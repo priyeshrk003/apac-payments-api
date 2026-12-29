@@ -1,0 +1,45 @@
+extends: []
+functionsDir: ./spectral/functions
+functions:
+  - hasOperationExamples
+rules:
+  operation-operationId:
+    description: Every operation must declare an operationId.
+    given: $.paths[*][get,post,put,patch,delete]
+    severity: error
+    then:
+      field: operationId
+      function: truthy
+  operation-examples:
+    description: Every operation must include examples.
+    given: $.paths[*][get,post,put,patch,delete]
+    severity: error
+    resolved: true
+    then:
+      function: hasOperationExamples
+  v1-error-problem-json:
+    description: Versioned API error responses must use application/problem+json.
+    given: $.paths[?(@property.match(/^\/v1/))][*].responses[?(@property.match(/^[45]/))]
+    severity: error
+    then:
+      field: content
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          required:
+            - application/problem+json
+  info-contact:
+    description: API info must include contact details.
+    given: $.info
+    severity: warn
+    then:
+      field: contact
+      function: truthy
+  oas3-api-servers:
+    description: OpenAPI document must declare servers.
+    given: $
+    severity: warn
+    then:
+      field: servers
+      function: truthy

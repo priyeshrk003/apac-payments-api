@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Meridian Pay</title>
+    <script>
+      (function () {
+        var base = '/apac-payments-api/';
+        var path = window.location.pathname;
+        var rest = path.indexOf(base) === 0 ? path.slice(base.length) : path.replace(/^\//, '');
+        var hash = rest ? '#/' + rest.replace(/\/$/, '') : '#/';
+        window.location.replace(base + hash + window.location.search);
+      })();
+    </script>
+  </head>
+  <body>
+    <p>Redirecting to the Meridian Pay developer portal…</p>
+  </body>
+</html>
